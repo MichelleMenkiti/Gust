@@ -28,6 +28,7 @@
 package coarsetime
 
 import (
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -45,6 +46,7 @@ type CoarseTime struct {
 	baseMonotonic time.Time    // Base monotonic time for calculation
 	stopCh        chan struct{}
 	stopped       atomic.Bool
+	loopDone      sync.WaitGroup
 }
 
 // New creates a new CoarseTime instance with the specified frequency.
@@ -79,6 +81,7 @@ func New(frequency ...time.Duration) *CoarseTime {
 	ct.monotonicTime.Store(&truncated)
 
 	// Start update goroutine
+	ct.loopDone.Add(1)
 	go ct.updateLoop()
 
 	return ct
@@ -91,12 +94,11 @@ func New(frequency ...time.Duration) *CoarseTime {
 // For time measurements that should not be affected by clock adjustments,
 // use Monotonic() instead.
 func (ct *CoarseTime) Now() time.Time {
-	if ct.stopped.Load() {
-		// If stopped, return current time directly
-		return time.Now().Truncate(ct.frequency)
+	if tp, ok := ct.wallTime.Load().(*time.Time); ok && tp != nil {
+		return *tp
 	}
-	tp := ct.wallTime.Load().(*time.Time)
-	return *tp
+	// No tick has landed yet: fall back to a truncated read of the wall clock.
+	return time.Now().Truncate(ct.frequency)
 }
 
 // Monotonic returns the current monotonic time (coarse-grained).
@@ -110,13 +112,12 @@ func (ct *CoarseTime) Now() time.Time {
 // Note: Monotonic time should only be used for relative time calculations,
 // not for representing absolute wall clock time.
 func (ct *CoarseTime) Monotonic() time.Time {
-	if ct.stopped.Load() {
-		// If stopped, calculate from base
-		elapsed := time.Since(ct.baseMonotonic)
-		return ct.baseMonotonic.Add(elapsed.Truncate(ct.frequency))
+	if tp, ok := ct.monotonicTime.Load().(*time.Time); ok && tp != nil {
+		return *tp
 	}
-	tp := ct.monotonicTime.Load().(*time.Time)
-	return *tp
+	// No tick has landed yet: derive it from the base instant once.
+	elapsed := time.Since(ct.baseMonotonic)
+	return ct.baseMonotonic.Add(elapsed.Truncate(ct.frequency))
 }
 
 // Floor returns the current time rounded down to the nearest frequency boundary.
@@ -159,13 +160,15 @@ func (ct *CoarseTime) After(t time.Time) bool {
 }
 
 // Stop stops the update goroutine and releases resources.
-// After calling Stop, the time values will no longer be updated.
-// It's safe to call Stop multiple times.
+// After calling Stop the clock is frozen: Now and Monotonic keep returning the
+// last value the update loop stored, and no further time.Now call is made on
+// their read path. It's safe to call Stop multiple times.
 func (ct *CoarseTime) Stop() {
 	if ct.stopped.Swap(true) {
 		return // already stopped
 	}
 	close(ct.stopCh)
+	ct.loopDone.Wait() // no store can land after Stop returns
 }
 
 // IsStopped returns whether this CoarseTime instance has been stopped.
@@ -174,12 +177,16 @@ func (ct *CoarseTime) IsStopped() bool {
 }
 
 func (ct *CoarseTime) updateLoop() {
+	defer ct.loopDone.Done()
 	ticker := time.NewTicker(ct.frequency)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ticker.C:
+			if ct.stopped.Load() {
+				return
+			}
 			now := time.Now()
 			truncated := now.Truncate(ct.frequency)
 			ct.wallTime.Store(&truncated)

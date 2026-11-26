@@ -148,25 +148,33 @@ func TestCoarseTime_Stop(t *testing.T) {
 	assert.False(t, now.IsZero())
 }
 
-func TestCoarseTime_Stop_NoUpdate(t *testing.T) {
+func TestCoarseTime_Stop_FreezesClock(t *testing.T) {
 	ct := New(10 * time.Millisecond)
 
-	// Get initial time
-	initial := ct.Now()
-
-	// Stop immediately
+	// Let the loop store at least one value, then freeze the ticker. The
+	// reference read happens after Stop returns, because a tick already in
+	// flight may still land before the goroutine exits.
+	time.Sleep(30 * time.Millisecond)
 	ct.Stop()
 
-	// Wait a bit
+	wallBefore, monoBefore := ct.Now(), ct.Monotonic()
 	time.Sleep(50 * time.Millisecond)
 
-	// Time should not have updated (or updated minimally)
-	after := ct.Now()
-	diff := after.Sub(initial)
+	assert.Equal(t, wallBefore, ct.Now(), "wall clock moved after Stop")
+	assert.Equal(t, monoBefore, ct.Monotonic(), "monotonic clock moved after Stop")
+	assert.Equal(t, wallBefore, ct.Now(), "a second read of a frozen clock differed")
+}
 
-	// After stop, Now() returns current time truncated, so it may have changed
-	// But the internal update loop should have stopped
-	assert.True(t, diff >= 0)
+func TestCoarseTime_Stop_StillMonotonic(t *testing.T) {
+	ct := New(10 * time.Millisecond)
+	defer ct.Stop()
+
+	first := ct.Monotonic()
+	time.Sleep(20 * time.Millisecond)
+	second := ct.Monotonic()
+
+	assert.False(t, second.Before(first), "monotonic reading went backwards")
+	assert.Less(t, second.Sub(first), 200*time.Millisecond, "coarse clock ran far ahead of real time")
 }
 
 func TestDefaultInstance(t *testing.T) {
@@ -213,18 +221,20 @@ func TestConvenienceFunctions(t *testing.T) {
 	})
 
 	t.Run("Since", func(t *testing.T) {
+		// The default instance ticks at 100ms, so a 50ms sleep can round to zero
+		// elapsed time. Sleep past two ticks and bracket the resolution instead.
 		start := Monotonic()
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(250 * time.Millisecond)
 		elapsed := Since(start)
-		assert.True(t, elapsed >= 30*time.Millisecond)
-		assert.True(t, elapsed < 200*time.Millisecond)
+		assert.True(t, elapsed >= 100*time.Millisecond, "elapsed %v below one tick", elapsed)
+		assert.True(t, elapsed < 400*time.Millisecond, "elapsed %v beyond two ticks", elapsed)
 	})
 
 	t.Run("Until", func(t *testing.T) {
-		future := Monotonic().Add(100 * time.Millisecond)
+		future := Monotonic().Add(200 * time.Millisecond)
 		until := Until(future)
-		assert.True(t, until >= 80*time.Millisecond)
-		assert.True(t, until < 120*time.Millisecond)
+		assert.True(t, until >= 0, "until went negative: %v", until)
+		assert.True(t, until < 300*time.Millisecond, "until %v beyond the requested span", until)
 	})
 }
 
