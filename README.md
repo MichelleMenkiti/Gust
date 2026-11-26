@@ -18,6 +18,12 @@
 
 </div>
 
+> **Downstream build.** This repository is maintained by [@Stievehuihan](https://github.com/Stievehuihan) on top of [andeya/gust](https://github.com/andeya/gust), which remains the upstream project and the source of truth for the library. What is carried here on top of upstream:
+>
+> - `shutdown` builds on Windows: the default signal sender is build-tagged, so `syscall.Kill` is only compiled on Unix and Windows gets a typed `ErrSignalsUnsupported` instead of a compile error (v1.10.0).
+> - `coarsetime.Stop()` freezes the clock as documented, and `Stop()` waits for the update goroutine so no tick can land after it (v1.11.0).
+> - Both branches are pinned by platform-scoped tests.
+
 ---
 
 ## 🎯 What is gust?
