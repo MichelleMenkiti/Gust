@@ -66,7 +66,7 @@ var globalDeps = struct {
 		}
 		return process.Pid, nil
 	},
-	killProcess: syscall.Kill,
+	killProcess: defaultKillProcess,
 	exit:        os.Exit,
 }
 
